@@ -163,12 +163,17 @@ function updateSelectionBar() {
 function renderStatus() {
   const s = state.status;
   if (!s) return;
-  const free = s.totalBytes - s.usedBytes;
-  $("#storage-text").textContent = `${formatBytes(free)} free of ${formatBytes(s.totalBytes)}`;
-  $("#storage-bar").style.width = s.totalBytes
-    ? `${Math.round((s.usedBytes / s.totalBytes) * 100)}%`
-    : "0%";
-  $("#fs-type").textContent = s.fsType;
+  if (s.totalBytes == null) {
+    $("#storage-text").textContent = "—";
+    $("#storage-bar").style.width = "0%";
+  } else {
+    const free = s.totalBytes - s.usedBytes;
+    $("#storage-text").textContent = `${formatBytes(free)} free of ${formatBytes(s.totalBytes)}`;
+    $("#storage-bar").style.width = s.totalBytes
+      ? `${Math.round((s.usedBytes / s.totalBytes) * 100)}%`
+      : "0%";
+  }
+  $("#fs-type").textContent = s.fsType || "—";
   $("#device-id").textContent = s.deviceId || "—";
 }
 

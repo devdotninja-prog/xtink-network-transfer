@@ -15,12 +15,13 @@ Open `http://localhost:8080/?ip=YOUR_DEVICE_IP` on a phone or PC on the **same W
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/status` | Storage + health |
-| GET | `/Read_staNameIp` | Device name and IP |
-| GET | `/list?dir=/path/` | List files |
-| POST | `/edit` | Upload (`FormData`: `data` = file, filename = full path) |
-| PUT | `/edit` | Rename (`src`, `path`) or mkdir (`path` ending in `/`) |
-| DELETE | `/edit?path=…` | Delete file or folder |
+| GET | `/api/status` | Health. Older firmware: `/status` |
+| GET | `/api/files?path=` | File list. Older firmware: `/list?dir=` |
+| POST | `/upload?path=` | Upload field `file`. Older firmware: POST `/edit` |
+| POST | `/mkdir` | New folder (`name`, `path`). Older firmware: PUT `/edit` |
+| POST | `/rename` | Rename a file (`path`, `name`). Older firmware: PUT `/edit` |
+| POST | `/move` | Move a file (`path`, `dest`). Older firmware: PUT `/edit` |
+| POST | `/delete` | Delete (`paths` JSON). Older firmware: DELETE `/edit?path=` |
 
 ## QR / deep link
 

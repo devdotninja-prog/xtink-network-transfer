@@ -8,14 +8,22 @@ export class DeviceAPI {
     const h = (host || "e-paper.local").replace(/^https?:\/\//, "").replace(/\/$/, "");
     this.host = h;
     this.baseUrl = `http://${h}`;
+    this.apiGeneration = null;
   }
 
   async ping(timeoutMs = 5000) {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(`${this.baseUrl}/status`, { signal: ctrl.signal });
-      return res.ok;
+      for (const path of STATUS_PATHS) {
+        const res = await fetch(`${this.baseUrl}${path}`, { signal: ctrl.signal });
+        if (res.ok) {
+          this.apiGeneration = path === "/api/status" ? "current" : "legacy";
+          return true;
+        }
+        if (res.status !== 404) return false;
+      }
+      return false;
     } catch {
       return false;
     } finally {
@@ -24,87 +32,168 @@ export class DeviceAPI {
   }
 
   async getStatus() {
-    const data = await this._json("GET", "/status");
-    return {
-      fsType: data.type || "LittleFS",
-      ok: data.isOk === "true" || data.isOk === true,
-      totalBytes: Number(data.totalBytes) || 0,
-      usedBytes: Number(data.usedBytes) || 0,
-      deviceId: data.id || "",
-      unsupportedFiles: data.unsupportedFiles || "",
-    };
+    return normalizeStatus(await this._readStatus());
   }
 
   async getDeviceInfo() {
+    if (this.apiGeneration !== "legacy") {
+      try {
+        const data = await this._json("GET", "/api/status");
+        this.apiGeneration = "current";
+        const status = normalizeStatus(data);
+        if (status.deviceName || status.ip) {
+          return {
+            deviceName: status.deviceName || "XT-EPD",
+            ip: status.ip || "0.0.0.0",
+          };
+        }
+      } catch (err) {
+        if (!isHttpStatus(err, 404)) throw err;
+        this.apiGeneration = "legacy";
+      }
+    }
     const text = await this._text("GET", "/Read_staNameIp");
     const [deviceName, ip] = String(text).trim().split(/\s+/);
     return { deviceName: deviceName || "XT-EPD", ip: ip || "0.0.0.0" };
   }
 
+  /** Current firmware serves /api/status. Older firmware still serves /status. */
+  async _readStatus() {
+    try {
+      const data = await this._json("GET", "/api/status");
+      this.apiGeneration = "current";
+      return data;
+    } catch (err) {
+      if (!isHttpStatus(err, 404)) throw err;
+      this.apiGeneration = "legacy";
+      return await this._json("GET", "/status");
+    }
+  }
+
   async listDir(dir = "/") {
-    const normalized = dir.endsWith("/") ? dir : `${dir}/`;
-    const items = await this._json("GET", `/list?dir=${encodeURIComponent(normalized)}`);
-    if (!Array.isArray(items)) throw new Error("Invalid list response");
-    return items.map((e) => ({
-      name: e.name || "",
-      type: e.type === "dir" ? "dir" : "file",
-      size: Number(e.size) || 0,
-      path: `${normalized}${e.name}${e.type === "dir" ? "/" : ""}`,
-    }));
+    const normalized = normalizeDir(dir);
+    return this._useCurrent(
+      async () => {
+        const items = await this._json(
+          "GET",
+          `/api/files?path=${encodeURIComponent(devicePath(normalized))}&_=${Date.now()}`
+        );
+        return mapFileEntries(items, normalized);
+      },
+      async () => {
+        const items = await this._json(
+          "GET",
+          `/list?dir=${encodeURIComponent(normalized)}`
+        );
+        return mapFileEntries(items, normalized);
+      }
+    );
   }
 
   async upload(file, destPath, onProgress) {
     const path = destPath.startsWith("/") ? destPath : `/${destPath}`;
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable && onProgress) {
-          onProgress(Math.round((e.loaded / e.total) * 100));
-        }
-      };
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          onProgress?.(100);
-          try {
-            resolve(xhr.responseText ? JSON.parse(xhr.responseText) : {});
-          } catch {
-            resolve(xhr.responseText);
-          }
-        } else {
-          reject(new Error(`Upload failed: HTTP ${xhr.status}`));
-        }
-      };
-      xhr.onerror = () => reject(new Error("Network error during upload"));
-      xhr.ontimeout = () => reject(new Error("Upload timed out"));
-      xhr.open("POST", `${this.baseUrl}/edit`);
-      xhr.timeout = 120000;
-      const fd = new FormData();
-      fd.append("data", file, path);
-      xhr.send(fd);
-    });
+    const name = path.split("/").pop();
+    return this._useCurrent(
+      () => {
+        const fd = new FormData();
+        fd.append("file", file, name);
+        const dir = devicePath(parentDir(path));
+        return this._send("POST", `/upload?path=${encodeURIComponent(dir)}`, fd, {
+          timeout: 120000,
+          onProgress,
+        });
+      },
+      () => {
+        const fd = new FormData();
+        fd.append("data", file, path);
+        return this._send("POST", "/edit", fd, { timeout: 120000, onProgress });
+      }
+    );
   }
 
   async delete(path) {
-    return this._json("DELETE", `/edit?path=${encodeURIComponent(path)}`);
+    return this._useCurrent(
+      () => {
+        const body = `paths=${encodeURIComponent(JSON.stringify([devicePath(path)]))}`;
+        return this._send("POST", "/delete", body, {
+          contentType: "application/x-www-form-urlencoded",
+        });
+      },
+      () => this._json("DELETE", `/edit?path=${encodeURIComponent(path)}`)
+    );
   }
 
   async rename(src, dest) {
-    const fd = new FormData();
-    fd.append("path", dest);
-    fd.append("src", src);
-    return this._request("PUT", "/edit", fd);
+    return this._useCurrent(
+      () => this._renameCurrent(src, dest),
+      () => this._renameLegacy(src, dest)
+    );
   }
 
   move(src, dest) {
-    return this.rename(src, dest);
+    return this._useCurrent(
+      () => this._moveCurrent(src, dest),
+      () => this._renameLegacy(src, dest)
+    );
   }
 
-  async mkdir(parentDir, name) {
-    const base = parentDir.endsWith("/") ? parentDir : `${parentDir}/`;
-    const path = `${base}${name}/`;
+  async mkdir(parent, name) {
+    const base = parent.endsWith("/") ? parent : `${parent}/`;
+    return this._useCurrent(
+      () => {
+        const fd = new FormData();
+        fd.append("name", name);
+        fd.append("path", devicePath(base));
+        return this._send("POST", "/mkdir", fd);
+      },
+      () => {
+        const fd = new FormData();
+        fd.append("path", `${base}${name}/`);
+        return this._send("PUT", "/edit", fd);
+      }
+    );
+  }
+
+  _renameCurrent(src, dest) {
     const fd = new FormData();
-    fd.append("path", path);
-    return this._request("PUT", "/edit", fd);
+    fd.append("path", devicePath(src));
+    fd.append("name", devicePath(dest).split("/").pop());
+    return this._send("POST", "/rename", fd);
+  }
+
+  _moveCurrent(src, dest) {
+    const fd = new FormData();
+    fd.append("path", devicePath(src));
+    fd.append("dest", devicePath(parentDir(dest)));
+    return this._send("POST", "/move", fd);
+  }
+
+  _renameLegacy(src, dest) {
+    const fd = new FormData();
+    fd.append("path", dest);
+    fd.append("src", src);
+    return this._send("PUT", "/edit", fd);
+  }
+
+  /**
+   * Run the current-firmware call. On HTTP 404, remember legacy and run the old call.
+   * Params:
+   * - currentFn (function): call for CrossPoint
+   * - legacyFn (function): call for the older BOFI firmware
+   * Returns:
+   * - result (any): the successful call
+   */
+  async _useCurrent(currentFn, legacyFn) {
+    if (this.apiGeneration === "legacy") return legacyFn();
+    try {
+      const result = await currentFn();
+      this.apiGeneration = "current";
+      return result;
+    } catch (err) {
+      if (this.apiGeneration === "current" || !isHttpStatus(err, 404)) throw err;
+      this.apiGeneration = "legacy";
+      return legacyFn();
+    }
   }
 
   async _json(method, path) {
@@ -122,22 +211,106 @@ export class DeviceAPI {
   }
 
   _request(method, path, body = null) {
+    return this._send(method, path, body);
+  }
+
+  _send(method, path, body = null, { timeout = 10000, onProgress, contentType } = {}) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
+      if (onProgress) {
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+        };
+      }
       xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.responseText);
-        else reject(new Error(`HTTP ${xhr.status}: ${xhr.statusText}`));
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress?.(100);
+          resolve(xhr.responseText);
+          return;
+        }
+        const detail = (xhr.responseText || "").trim();
+        const err = new Error(
+          detail ? `HTTP ${xhr.status}: ${detail}` : `HTTP ${xhr.status}: ${xhr.statusText}`
+        );
+        err.status = xhr.status;
+        reject(err);
       };
       xhr.onerror = () => reject(new Error("Network error"));
       xhr.ontimeout = () => reject(new Error("Request timed out"));
       xhr.open(method, `${this.baseUrl}${path}`);
-      xhr.timeout = 10000;
+      xhr.timeout = timeout;
+      if (contentType) xhr.setRequestHeader("Content-Type", contentType);
       xhr.send(body);
     });
   }
 }
 
+const STATUS_PATHS = ["/api/status", "/status"];
 const CACHE_KEY = "xtink-device-ip";
+
+function isHttpStatus(err, code) {
+  if (err?.status === code) return true;
+  return new RegExp(`HTTP ${code}\\b`).test(err?.message || "");
+}
+
+/**
+ * Strip a trailing slash so the current firmware accepts the path.
+ * Params:
+ * - path (string)
+ * Returns:
+ * - path (string): "/" stays "/", "/Novels/" becomes "/Novels"
+ */
+export function devicePath(path) {
+  if (!path || path === "/") return "/";
+  return path.endsWith("/") ? path.slice(0, -1) : path;
+}
+
+/**
+ * Map a file-list body from either firmware to the UI row shape.
+ * Params:
+ * - items (array): /api/files or older /list rows
+ * - dir (string): folder the list belongs to
+ * Returns:
+ * - entries (array): name, type, size, path
+ */
+export function mapFileEntries(items, dir) {
+  const normalized = normalizeDir(dir);
+  if (!Array.isArray(items)) throw new Error("Invalid list response");
+  return items.map((e) => {
+    const name = e.name || "";
+    const isDir = e.isDirectory === true || e.type === "dir";
+    return {
+      name,
+      type: isDir ? "dir" : "file",
+      size: Number(e.size) || 0,
+      path: `${normalized}${name}${isDir ? "/" : ""}`,
+    };
+  });
+}
+
+/**
+ * Map a reader status body to the fields the UI reads.
+ * Params:
+ * - data (object): JSON from /api/status, or from older /status
+ * Returns:
+ * - status (object): fsType, ok, totalBytes, usedBytes, deviceId, deviceName, ip
+ */
+export function normalizeStatus(data) {
+  const raw = data && typeof data === "object" ? data : {};
+  const hasStorage = "totalBytes" in raw || "usedBytes" in raw;
+  const serial = raw.serial && raw.serial !== "Not found" ? String(raw.serial) : "";
+  return {
+    fsType: raw.type || "",
+    ok: raw.isOk === "true" || raw.isOk === true || raw.mode === "STA" || raw.mode === "AP",
+    totalBytes: hasStorage ? Number(raw.totalBytes) || 0 : null,
+    usedBytes: hasStorage ? Number(raw.usedBytes) || 0 : null,
+    deviceId: raw.id || serial,
+    unsupportedFiles: raw.unsupportedFiles || "",
+    version: raw.version || "",
+    ip: raw.ip || "",
+    deviceName: raw.device || "",
+  };
+}
 
 export function readIpCache() {
   try {
@@ -255,5 +428,38 @@ export function _selfCheck() {
   console.assert(formatBytes(1536) === "1.5 KB");
   console.assert(normalizeHostInput("10,0,0,1") === "10.0.0.1");
   console.assert(parseIpFromUrl() === null || typeof parseIpFromUrl() === "string");
+  const legacy = normalizeStatus({
+    type: "SD",
+    isOk: "true",
+    totalBytes: "1000",
+    usedBytes: "250",
+    id: "dev1",
+  });
+  console.assert(legacy.fsType === "SD" && legacy.ok === true);
+  console.assert(legacy.totalBytes === 1000 && legacy.usedBytes === 250);
+  console.assert(legacy.deviceId === "dev1");
+  const current = normalizeStatus({
+    version: "1.0.0",
+    ip: "10.10.10.148",
+    mode: "STA",
+    device: "X4",
+    serial: "ABC",
+  });
+  console.assert(current.ok === true && current.totalBytes === null);
+  console.assert(current.deviceId === "ABC" && current.deviceName === "X4");
+  console.assert(current.ip === "10.10.10.148");
+  console.assert(normalizeStatus({ serial: "Not found", device: "X4" }).deviceId === "");
+  console.assert(devicePath("/") === "/" && devicePath("/Novels/") === "/Novels");
+  const currentFiles = mapFileEntries(
+    [
+      { name: "Novels", size: 0, isDirectory: true, isEpub: false },
+      { name: "a.epub", size: 12, isDirectory: false, isEpub: true },
+    ],
+    "/"
+  );
+  console.assert(currentFiles[0].type === "dir" && currentFiles[0].path === "/Novels/");
+  console.assert(currentFiles[1].type === "file" && currentFiles[1].path === "/a.epub");
+  const legacyFiles = mapFileEntries([{ name: "b", type: "dir", size: 0 }], "/books/");
+  console.assert(legacyFiles[0].path === "/books/b/" && legacyFiles[0].type === "dir");
   console.log("device-api self-check ok");
 }

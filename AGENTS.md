@@ -54,7 +54,7 @@ XTEINK reader (embedded HTTP server on LAN)
 - **Never proxy device traffic** through your static host. Files and metadata stay on the LAN.
 - **`device-api.js`** owns all device HTTP calls and pure path/IP helpers. No DOM access.
 - **`app.js`** owns UI state and DOM. Calls `DeviceAPI` methods only.
-- **Connection order:** `?ip=` query → `localStorage` cache → `e-paper.local` mDNS → `/Read_staNameIp` to cache real IP.
+- **Connection order:** `?ip=` query → `localStorage` cache → `e-paper.local` mDNS → `/Read_staNameIp` or `/api/status` to cache real IP.
 
 ## Device API contract
 
@@ -62,15 +62,16 @@ Base URL: `http://{host}/` where `{host}` is an IP or `e-paper.local`.
 
 | Method | Path | Body | Purpose |
 |--------|------|------|---------|
-| GET | `/status` | — | Storage, `isOk`, filesystem type |
-| GET | `/Read_staNameIp` | — | Plain text: `{deviceName} {ip}` |
-| GET | `/list?dir=/path/` | — | JSON array: `{ name, type: "dir"\|"file", size }` |
-| POST | `/edit` | `FormData`: field `data` = file; filename arg = full dest path | Upload |
-| PUT | `/edit` | `FormData`: `path`, `src` | Rename / move |
-| PUT | `/edit` | `FormData`: `path` ending in `/` | Create folder |
-| DELETE | `/edit?path=…` | — | Delete file or folder |
+| GET | `/api/status` | — | Health. Older firmware: `/status` |
+| GET | `/api/files?path=` | — | File list `{ name, size, isDirectory }`. Older firmware: `/list?dir=` |
+| POST | `/upload?path=` | `FormData` field `file` | Upload into that folder. Older firmware: POST `/edit` |
+| POST | `/mkdir` | `FormData`: `name`, `path` | Create folder. Older firmware: PUT `/edit` |
+| POST | `/rename` | `FormData`: `path`, `name` | Rename a file. Older firmware: PUT `/edit` with `src` |
+| POST | `/move` | `FormData`: `path`, `dest` | Move a file. Older firmware: PUT `/edit` |
+| POST | `/delete` | `paths` = JSON array | Delete. Older firmware: DELETE `/edit?path=` |
+| GET | `/Read_staNameIp` | — | Older firmware only: `{deviceName} {ip}` |
 
-Move/rename is the same operation: `PUT /edit` with `src` (old path) and `path` (new path). Use `moveDestPath()` and `moveBlockedReason()` in `device-api.js` before moving.
+Current firmware renames a file with `POST /rename` and moves a file with `POST /move`. Older firmware uses one `PUT /edit` for both. Use `moveDestPath()` and `moveBlockedReason()` in `device-api.js` before moving. The current firmware rejects a folder rename and a folder move.
 
 ## `js/device-api.js` exports
 
@@ -81,12 +82,14 @@ Move/rename is the same operation: `PUT /edit` with `src` (old path) and `path` 
 | `parseIpFromUrl` | Read `?ip=` from `window.location` |
 | `readIpCache` / `writeIpCache` | `localStorage` key `xtink-device-ip` |
 | `joinPath`, `normalizeDir`, `parentDir`, `moveDestPath`, `moveBlockedReason` | Path logic for UI + move guardrails |
+| `normalizeStatus` | Map `/api/status` or older `/status` JSON for the UI |
+| `devicePath`, `mapFileEntries` | Path and file-list shape shared by both firmwares |
 | `formatBytes` | Display helper |
 | `_selfCheck` | Assert-based smoke test for path helpers |
 
 ## `js/app.js` responsibilities
 
-- Connection UI and status bar (`/status`, `/Read_staNameIp`)
+- Connection UI and status bar (`/api/status`, `/Read_staNameIp`)
 - File list with breadcrumbs, multi-select, drag-and-drop upload
 - Per-row and batch **Move** via `<dialog id="move-dialog">` folder picker
 - Toasts, upload progress panel
