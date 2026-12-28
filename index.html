@@ -19,7 +19,7 @@
           <span class="brand-mark">XT</span>
           <div>
             <h1>XTink Transfer</h1>
-            <p class="tagline">LAN file bridge for your e‑paper reader</p>
+            <p class="tagline">Send books to your reader over Wi-Fi</p>
           </div>
         </div>
         <div class="conn">
@@ -29,40 +29,48 @@
       </header>
 
       <section class="connect-card">
-        <label for="ip-input">Device IP</label>
+        <label for="ip-input">Reader address</label>
         <div class="connect-row">
           <input
             id="ip-input"
             type="text"
             lang="en"
-            placeholder="10.0.0.42 or crosspoint.local"
+            placeholder="Address shown on your reader"
+            aria-describedby="connect-help"
             autocomplete="off"
             spellcheck="false"
             autocapitalize="off"
           />
           <button type="button" id="connect-btn" class="primary">Connect</button>
         </div>
-        <p class="hint">
-          Same Wi‑Fi as the reader. QR links use
-          <code>?ip=…</code> — e.g.
-          <code>index.html?ip=10.229.226.142</code>
+        <p class="hint" id="connect-help">
+          Open <strong>File Transfer</strong> on your reader. Make sure both devices are on the same Wi-Fi, then select <strong>Connect</strong>.
+          If that fails, enter the address shown on your reader.
         </p>
       </section>
 
-      <section class="status-card" id="status-card">
+      <section class="status-card" id="status-card" hidden>
         <div class="status-grid">
-          <div>
+          <div id="storage-info" hidden>
             <span class="label">Storage</span>
-            <strong id="storage-text">—</strong>
+            <strong id="storage-text"></strong>
             <div class="meter"><div id="storage-bar"></div></div>
           </div>
-          <div>
+          <div id="filesystem-info" hidden>
             <span class="label">Filesystem</span>
-            <strong id="fs-type">—</strong>
+            <strong id="fs-type"></strong>
           </div>
-          <div>
+          <div id="model-info" hidden>
+            <span class="label">Reader model</span>
+            <strong id="reader-model"></strong>
+          </div>
+          <div id="version-info" hidden>
+            <span class="label">Firmware version</span>
+            <strong id="reader-version"></strong>
+          </div>
+          <div id="id-info" hidden>
             <span class="label">Device ID</span>
-            <strong id="device-id">—</strong>
+            <strong id="device-id"></strong>
           </div>
         </div>
       </section>
@@ -91,7 +99,7 @@
       </section>
 
       <footer class="foot">
-        <p>Files go directly to the reader over your local network. Nothing is uploaded to this page’s host.</p>
+        <p>Your files go directly to your reader over Wi-Fi.</p>
       </footer>
     </div>
 

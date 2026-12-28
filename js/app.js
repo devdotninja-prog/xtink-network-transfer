@@ -1,5 +1,6 @@
 import {
   DeviceAPI,
+  DEFAULT_HOST,
   resolveHost,
   writeIpCache,
   parseIpFromUrl,
@@ -168,21 +169,31 @@ function updateSelectionBar() {
   $("#sel-count").textContent = `${n} selected`;
 }
 
+/**
+ * Show only the details reported by the connected reader.
+ * Params: none.
+ * Returns: nothing.
+ */
 function renderStatus() {
   const s = state.status;
-  if (!s) return;
-  if (s.totalBytes == null) {
-    $("#storage-text").textContent = "—";
-    $("#storage-bar").style.width = "0%";
-  } else {
+  const fields = [
+    ["#filesystem-info", "#fs-type", s.fsType],
+    ["#model-info", "#reader-model", s.deviceName],
+    ["#version-info", "#reader-version", s.version],
+    ["#id-info", "#device-id", s.deviceId],
+  ];
+  for (const [group, output, value] of fields) {
+    $(group).hidden = !value;
+    $(output).textContent = value;
+  }
+
+  $("#storage-info").hidden = s.totalBytes == null;
+  if (s.totalBytes != null) {
     const free = s.totalBytes - s.usedBytes;
     $("#storage-text").textContent = `${formatBytes(free)} free of ${formatBytes(s.totalBytes)}`;
-    $("#storage-bar").style.width = s.totalBytes
-      ? `${Math.round((s.usedBytes / s.totalBytes) * 100)}%`
-      : "0%";
+    $("#storage-bar").style.width = `${Math.round((s.usedBytes / s.totalBytes) * 100)}%`;
   }
-  $("#fs-type").textContent = s.fsType || "—";
-  $("#device-id").textContent = s.deviceId || "—";
+  $("#status-card").hidden = s.totalBytes == null && !fields.some(([, , value]) => value);
 }
 
 /**
@@ -228,24 +239,29 @@ async function connect(manualIp) {
   updateSelectionBar();
   renderBreadcrumb();
   $("#file-list").replaceChildren();
+  $("#status-card").hidden = true;
   setConnUI(false, "Connecting…");
   $("#connect-btn").disabled = true;
 
   try {
-    if (host) {
+    if (host && (host !== DEFAULT_HOST || manualIp)) {
       api.setHost(host);
-      if (!(await api.ping())) throw new Error("Device not responding");
+      if (!(await api.ping())) throw new Error("Could not connect. Check the address shown on your reader.");
     } else {
-      await resolveHost(api);
+      await resolveHost(api, host);
     }
     state.host = api.host;
+    $("#ip-input").value = state.host;
     state.status = api.status;
     const info = await api.getDeviceInfo();
     state.deviceName = info.deviceName;
-    writeIpCache(state.host, info.deviceName);
+    const address = state.host === DEFAULT_HOST && info.ip && info.ip !== "0.0.0.0"
+      ? info.ip
+      : state.host;
+    writeIpCache(address, info.deviceName);
 
-    renderStatus();
     if (!(await refreshList())) return setConnUI(false, "Cannot load files");
+    renderStatus();
     setConnUI(true);
     toast(`Connected to ${info.deviceName}`, "ok");
   } catch (err) {
@@ -547,7 +563,7 @@ function init() {
   _selfCheck();
 
   const qip = parseIpFromUrl();
-  if (qip) $("#ip-input").value = qip;
+  $("#ip-input").value = qip || DEFAULT_HOST;
 
   $("#ip-input").addEventListener("input", (e) => {
     const el = e.target;

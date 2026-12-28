@@ -31,7 +31,7 @@ Point your reader’s QR code at your hosted copy:
 https://your-domain/xtink/index.html?ip=10.229.226.142
 ```
 
-Leave the address blank and select **Connect** to try the saved address, then `crosspoint.local`, then `e-paper.local`. A manual address or an `ip` link selects that reader directly.
+Open **File Transfer** on your reader and select **Connect** in the app. The default address is `crosspoint.local`. If it fails, the app tries the saved address and then `e-paper.local`. Clear the field to try the saved address first. A manual IP or an `ip` link selects that reader directly.
 
 ## Supported uploads (device firmware)
 
@@ -47,6 +47,7 @@ Leave the address blank and select **Connect** to try the saved address, then `c
 
 ## Transfer behavior
 
+- The status panel shows only the details the reader provides. Storage requires both capacity and used space.
 - Each connection opens the reader's root folder.
 - You can browse during an upload. All files go to the folder where the upload started.
 - Connect is disabled during uploads, moves, and batch deletes.

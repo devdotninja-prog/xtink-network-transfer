@@ -1,4 +1,6 @@
 /** XTEINK reader LAN API — browser talks directly to the device. */
+export const DEFAULT_HOST = "crosspoint.local";
+
 export class DeviceAPI {
   constructor(host) {
     this.setHost(host);
@@ -10,7 +12,7 @@ export class DeviceAPI {
    * Returns: nothing.
    */
   setHost(host, sameReader = false) {
-    const h = (host || "crosspoint.local").replace(/^https?:\/\//, "").replace(/\/$/, "");
+    const h = (host || DEFAULT_HOST).replace(/^https?:\/\//, "").replace(/\/$/, "");
     this.host = h;
     this.baseUrl = `http://${h}`;
     if (sameReader) return;
@@ -300,13 +302,16 @@ export function mapFileEntries(items, dir) {
  */
 export function normalizeStatus(data) {
   const raw = data && typeof data === "object" ? data : {};
-  const hasStorage = "totalBytes" in raw || "usedBytes" in raw;
+  const total = Number(raw.totalBytes);
+  const used = Number(raw.usedBytes);
+  const hasStorage = Number.isFinite(total) && total > 0 &&
+    String(raw.usedBytes ?? "").trim() !== "" && used >= 0 && used <= total;
   const serial = raw.serial && raw.serial !== "Not found" ? String(raw.serial) : "";
   return {
     fsType: raw.type || "",
     ok: raw.isOk === "true" || raw.isOk === true || raw.mode === "STA" || raw.mode === "AP",
-    totalBytes: hasStorage ? Number(raw.totalBytes) || 0 : null,
-    usedBytes: hasStorage ? Number(raw.usedBytes) || 0 : null,
+    totalBytes: hasStorage ? total : null,
+    usedBytes: hasStorage ? used : null,
     deviceId: raw.id || serial,
     unsupportedFiles: raw.unsupportedFiles || "",
     version: raw.version || "",
@@ -348,25 +353,24 @@ export function parseIpFromUrl() {
 }
 
 /**
- * Try the URL, cached IP, CrossPoint, then BOFI in order.
- * Params: api is the reader client to connect.
+ * Try the preferred address, saved reader, then remaining local names.
+ * Params: api is the reader client. preferred is the address to try first.
  * Returns: the reader IP or its reachable hostname.
  */
-export async function resolveHost(api) {
-  const fromUrl = parseIpFromUrl();
-  if (fromUrl) {
-    api.setHost(fromUrl);
-    if (await api.ping(3000)) return fromUrl;
+export async function resolveHost(api, preferred = parseIpFromUrl()) {
+  if (preferred) {
+    api.setHost(preferred);
+    if (await api.ping(3000)) return preferred;
   }
 
   const cached = readIpCache();
-  if (cached?.ip) {
+  if (cached?.ip && cached.ip !== preferred) {
     api.setHost(cached.ip);
     if (await api.ping(2000)) return cached.ip;
   }
 
-  for (const hostname of ["crosspoint.local", "e-paper.local"]) {
-    if (hostname === cached?.ip || hostname === fromUrl) continue;
+  for (const hostname of [DEFAULT_HOST, "e-paper.local"]) {
+    if (hostname === cached?.ip || hostname === preferred) continue;
     api.setHost(hostname);
     if (!(await api.ping(5000))) continue;
     try {
@@ -382,7 +386,7 @@ export async function resolveHost(api) {
     return hostname;
   }
 
-  throw new Error("Cannot reach device. Same Wi‑Fi? Enter IP manually.");
+  throw new Error("Could not connect. Enter the address shown on your reader.");
 }
 
 export function joinPath(dir, name) {
