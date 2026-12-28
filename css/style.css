@@ -273,7 +273,7 @@ button.danger {
   flex-wrap: wrap;
 }
 
-.selection-bar {
+.selection-bar:not([hidden]) {
   display: flex;
   align-items: center;
   gap: 0.5rem;

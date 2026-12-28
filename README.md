@@ -15,12 +15,13 @@ Open `http://localhost:8080/?ip=YOUR_DEVICE_IP` on a phone or PC on the **same W
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/status` | Storage + health |
-| GET | `/Read_staNameIp` | Device name and IP |
-| GET | `/list?dir=/path/` | List files |
-| POST | `/edit` | Upload (`FormData`: `data` = file, filename = full path) |
-| PUT | `/edit` | Rename (`src`, `path`) or mkdir (`path` ending in `/`) |
-| DELETE | `/edit?path=…` | Delete file or folder |
+| GET | `/api/status` | Health. Older firmware: `/status` |
+| GET | `/api/files?path=` | File list. Older firmware: `/list?dir=` |
+| POST | `/upload?path=` | Upload field `file`. Older firmware: POST `/edit` |
+| POST | `/mkdir` | New folder (`name`, `path`). Older firmware: PUT `/edit` |
+| POST | `/rename` | Rename a file (`path`, `name`). Older firmware: PUT `/edit` |
+| POST | `/move` | Move a file (`path`, `dest`). Older firmware: PUT `/edit` |
+| POST | `/delete` | Delete (`paths` JSON). Older firmware: DELETE `/edit?path=` |
 
 ## QR / deep link
 
@@ -30,7 +31,7 @@ Point your reader’s QR code at your hosted copy:
 https://your-domain/xtink/index.html?ip=10.229.226.142
 ```
 
-The `ip` query param is optional; the app also tries cached IP and `e-paper.local`.
+Leave the address blank and select **Connect** to try the saved address, then `crosspoint.local`, then `e-paper.local`. A manual address or an `ip` link selects that reader directly.
 
 ## Supported uploads (device firmware)
 
@@ -43,3 +44,15 @@ The `ip` query param is optional; the app also tries cached IP and `e-paper.loca
 - Must be on the same network as the device (or its hotspot).
 - WeChat in-app browser may block LAN access — open in Safari/Chrome.
 - No build step, no npm. Host anywhere as static files.
+
+## Transfer behavior
+
+- Each connection opens the reader's root folder.
+- You can browse during an upload. All files go to the folder where the upload started.
+- Connect is disabled during uploads, moves, and batch deletes.
+- Current firmware supports moving and renaming files only. Older firmware also supports folders.
+- If a batch move fails for some files, the app shows the failure count and first error. Failed files stay selected in the source folder.
+
+## Local checks
+
+Run `node --test` with Node.js 22.13 or later. The tests simulate both firmware versions and require no reader or installed packages.

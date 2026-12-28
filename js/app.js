@@ -16,15 +16,17 @@ import {
 const api = new DeviceAPI();
 const state = {
   connected: false,
+  activeBatches: 0,
   host: "",
   deviceName: "",
   cwd: "/",
   entries: [],
+  listRequest: 0,
   selected: new Set(),
   status: null,
   moveSources: [],
   movePickerCwd: "/",
-  moveFolders: [],
+  moveRequest: 0,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -53,7 +55,7 @@ function renderBreadcrumb() {
   root.type = "button";
   root.className = "crumb";
   root.textContent = "root";
-  root.onclick = () => navigate("/");
+  root.onclick = () => refreshList("/");
   $("#breadcrumb").replaceChildren(root);
 
   let acc = "";
@@ -67,7 +69,7 @@ function renderBreadcrumb() {
     btn.className = "crumb";
     btn.textContent = p;
     const path = `${acc}/`;
-    btn.onclick = () => navigate(path);
+    btn.onclick = () => refreshList(path);
     $("#breadcrumb").append(sep, btn);
   }
 }
@@ -124,8 +126,10 @@ function renderFiles() {
     name.className = "file-name";
     name.textContent = e.name;
     name.onclick = () => {
-      if (e.type === "dir") navigate(e.path);
-      else state.selected.add(e.path), renderFiles(), updateSelectionBar();
+      if (e.type === "dir") return refreshList(e.path);
+      state.selected.add(e.path);
+      renderFiles();
+      updateSelectionBar();
     };
 
     const size = document.createElement("span");
@@ -147,7 +151,8 @@ function renderFiles() {
     del.className = "danger";
     del.textContent = "Delete";
     del.onclick = () => deleteEntry(e);
-    actions.append(ren, mov, del);
+    if (e.type === "file" || api.apiGeneration === "legacy") actions.append(ren, mov);
+    actions.append(del);
 
     row.append(check, icon, name, size, actions);
     list.append(row);
@@ -156,6 +161,9 @@ function renderFiles() {
 
 function updateSelectionBar() {
   const n = state.selected.size;
+  const move = $("#move-sel-btn");
+  move.disabled = api.apiGeneration === "current" && [...state.selected].some(path => path.endsWith("/"));
+  move.title = move.disabled ? "This reader can only move files" : "";
   $("#selection-bar").hidden = n === 0;
   $("#sel-count").textContent = `${n} selected`;
 }
@@ -163,55 +171,82 @@ function updateSelectionBar() {
 function renderStatus() {
   const s = state.status;
   if (!s) return;
-  const free = s.totalBytes - s.usedBytes;
-  $("#storage-text").textContent = `${formatBytes(free)} free of ${formatBytes(s.totalBytes)}`;
-  $("#storage-bar").style.width = s.totalBytes
-    ? `${Math.round((s.usedBytes / s.totalBytes) * 100)}%`
-    : "0%";
-  $("#fs-type").textContent = s.fsType;
+  if (s.totalBytes == null) {
+    $("#storage-text").textContent = "—";
+    $("#storage-bar").style.width = "0%";
+  } else {
+    const free = s.totalBytes - s.usedBytes;
+    $("#storage-text").textContent = `${formatBytes(free)} free of ${formatBytes(s.totalBytes)}`;
+    $("#storage-bar").style.width = s.totalBytes
+      ? `${Math.round((s.usedBytes / s.totalBytes) * 100)}%`
+      : "0%";
+  }
+  $("#fs-type").textContent = s.fsType || "—";
   $("#device-id").textContent = s.deviceId || "—";
 }
 
-async function navigate(dir) {
-  state.cwd = dir.endsWith("/") ? dir : `${dir}/`;
-  state.selected.clear();
-  updateSelectionBar();
-  renderBreadcrumb();
-  await refreshList();
-}
-
-async function refreshList() {
+/**
+ * Commit the breadcrumb and file list together. Ignore late responses.
+ * Params: dir is the requested folder, or the current folder for a refresh.
+ * Returns: true when the list was displayed.
+ */
+async function refreshList(dir = state.cwd) {
+  const request = ++state.listRequest;
   try {
-    state.entries = await api.listDir(state.cwd);
+    const entries = await api.listDir(dir);
+    if (request !== state.listRequest) return false;
+    state.cwd = normalizeDir(dir);
+    state.entries = entries;
+    const paths = new Set(entries.map(entry => entry.path));
+    for (const path of state.selected) {
+      if (!paths.has(path)) state.selected.delete(path);
+    }
+    updateSelectionBar();
+    renderBreadcrumb();
     renderFiles();
+    return true;
   } catch (err) {
-    toast(err.message, "error");
+    if (request === state.listRequest) toast(err.message, "error");
+    return false;
   }
 }
 
+/**
+ * Identify the reader once and load its root folder before enabling controls.
+ * Params: manualIp is an optional reader address.
+ * Returns: a promise that resolves after the connection attempt.
+ */
 async function connect(manualIp) {
   const ipInput = normalizeHostInput($("#ip-input").value.trim());
   if (ipInput !== $("#ip-input").value) $("#ip-input").value = ipInput;
   const host = normalizeHostInput(manualIp || ipInput || parseIpFromUrl() || "");
-  if (host) api.setHost(host);
 
+  state.listRequest++;
+  state.cwd = "/";
+  state.entries = [];
+  state.selected.clear();
+  updateSelectionBar();
+  renderBreadcrumb();
+  $("#file-list").replaceChildren();
   setConnUI(false, "Connecting…");
   $("#connect-btn").disabled = true;
 
   try {
-    const resolved = host ? (api.setHost(host), host) : await resolveHost(api);
-    if (!(await api.ping())) throw new Error("Device not responding");
-
-    api.setHost(resolved);
-    state.host = resolved;
-    const [status, info] = await Promise.all([api.getStatus(), api.getDeviceInfo()]);
-    state.status = status;
+    if (host) {
+      api.setHost(host);
+      if (!(await api.ping())) throw new Error("Device not responding");
+    } else {
+      await resolveHost(api);
+    }
+    state.host = api.host;
+    state.status = api.status;
+    const info = await api.getDeviceInfo();
     state.deviceName = info.deviceName;
-    writeIpCache(resolved, info.deviceName);
+    writeIpCache(state.host, info.deviceName);
 
-    setConnUI(true);
     renderStatus();
-    await navigate(state.cwd);
+    if (!(await refreshList())) return setConnUI(false, "Cannot load files");
+    setConnUI(true);
     toast(`Connected to ${info.deviceName}`, "ok");
   } catch (err) {
     setConnUI(false, "Offline");
@@ -221,18 +256,40 @@ async function connect(manualIp) {
   }
 }
 
-async function uploadFiles(files) {
+/**
+ * Keep all requests in a batch on the same reader.
+ * Params: action performs the upload, move, or delete.
+ * Returns: a promise that settles when the action finishes.
+ */
+async function runBatch(action) {
   if (!state.connected) return toast("Connect to device first", "error");
+  state.activeBatches++;
+  $("#connect-btn").disabled = true;
+  try {
+    await action();
+  } finally {
+    state.activeBatches--;
+    $("#connect-btn").disabled = state.activeBatches > 0;
+  }
+}
+
+/**
+ * Upload files in order to the folder selected at the start.
+ * Params: files is the file list from the picker or drop event.
+ * Returns: a promise that resolves after the batch finishes.
+ */
+async function uploadFiles(files) {
   const arr = [...files];
   if (!arr.length) return;
 
+  const folder = state.cwd;
   const panel = $("#upload-panel");
   panel.hidden = false;
   const items = $("#upload-items");
   items.replaceChildren();
 
   for (const file of arr) {
-    const dest = joinPath(state.cwd, file.name);
+    const dest = joinPath(folder, file.name);
     const row = document.createElement("div");
     row.className = "upload-row";
     row.innerHTML = `<span class="upload-name"></span><div class="upload-track"><div class="upload-fill"></div></div><span class="upload-pct">0%</span>`;
@@ -255,7 +312,7 @@ async function uploadFiles(files) {
     }
   }
 
-  await refreshList();
+  if (state.cwd === folder) await refreshList();
   setTimeout(() => {
     panel.hidden = true;
   }, 2000);
@@ -353,25 +410,34 @@ function updateMoveHereButton() {
   $("#move-hint").textContent = blocked || `Destination: ${dest}`;
 }
 
+/**
+ * Enable moves only after the latest folder request succeeds.
+ * Params: none.
+ * Returns: a promise that resolves after loading the destination.
+ */
 async function renderMovePicker() {
+  const request = ++state.moveRequest;
+  $("#move-here-btn").disabled = true;
+  $("#move-hint").textContent = "Loading folder…";
   renderMoveBreadcrumb();
   const list = $("#move-folder-list");
   list.replaceChildren();
 
   try {
     const entries = await api.listDir(state.movePickerCwd);
-    state.moveFolders = entries.filter((e) => e.type === "dir");
+    if (request !== state.moveRequest) return;
+    const folders = entries.filter((e) => e.type === "dir");
     const blockedSet = new Set(
       state.moveSources.filter((s) => s.endsWith("/")).map((s) => normalizeDir(s))
     );
 
-    if (!state.moveFolders.length) {
+    if (!folders.length) {
       const empty = document.createElement("p");
       empty.className = "move-empty";
       empty.textContent = "No subfolders — use Move here for this location";
       list.append(empty);
     } else {
-      for (const dir of state.moveFolders) {
+      for (const dir of folders) {
         const row = document.createElement("button");
         row.type = "button";
         row.className = "move-folder-row";
@@ -379,16 +445,22 @@ async function renderMovePicker() {
           (src) => dir.path === src || dir.path.startsWith(src)
         );
         row.disabled = isBlocked;
-        row.innerHTML = `<span class="file-icon">▸</span><span>${dir.name}</span>`;
+        const icon = document.createElement("span");
+        icon.className = "file-icon";
+        icon.textContent = "▸";
+        row.append(icon, dir.name);
         row.onclick = () => !isBlocked && movePickerNavigate(dir.path);
         list.append(row);
       }
     }
   } catch (err) {
+    if (request !== state.moveRequest) return;
+    $("#move-hint").textContent = "Cannot load destination";
     const errEl = document.createElement("p");
     errEl.className = "move-empty";
     errEl.textContent = err.message;
     list.append(errEl);
+    return;
   }
 
   updateMoveHereButton();
@@ -414,10 +486,16 @@ async function openMoveDialog(sources) {
 }
 
 function closeMoveDialog() {
+  state.moveRequest++;
   $("#move-dialog").close();
   state.moveSources = [];
 }
 
+/**
+ * Move selected entries in order and report any failures together.
+ * Params: none.
+ * Returns: a promise that resolves after the move and list refresh.
+ */
 async function executeMove() {
   const dest = normalizeDir(state.movePickerCwd);
   const sources = [...state.moveSources];
@@ -426,6 +504,7 @@ async function executeMove() {
 
   closeMoveDialog();
   let ok = 0;
+  let firstError = "";
   for (const src of sources) {
     const target = moveDestPath(src, dest);
     try {
@@ -433,11 +512,15 @@ async function executeMove() {
       state.selected.delete(src);
       ok++;
     } catch (err) {
-      toast(`${basename(src)}: ${err.message}`, "error");
+      firstError ||= `${basename(src)}: ${err.message}`;
     }
   }
-  if (ok) {
+  if (firstError) {
+    toast(`Moved ${ok}, ${sources.length - ok} failed. ${firstError}`, "error");
+  } else {
     toast(ok === 1 ? "Moved" : `Moved ${ok} items`, "ok");
+  }
+  if (ok) {
     updateSelectionBar();
     await refreshList();
   }
@@ -457,7 +540,7 @@ function setupDropZone() {
       zone.classList.remove("dragover");
     });
   }
-  zone.addEventListener("drop", (e) => uploadFiles(e.dataTransfer.files));
+  zone.addEventListener("drop", (e) => runBatch(() => uploadFiles(e.dataTransfer.files)));
 }
 
 function init() {
@@ -479,9 +562,9 @@ function init() {
   $("#connect-btn").onclick = () => connect();
   $("#refresh-btn").onclick = () => state.connected && refreshList();
   $("#mkdir-btn").onclick = createFolder;
-  $("#file-input").onchange = (e) => uploadFiles(e.target.files);
+  $("#file-input").onchange = (e) => runBatch(() => uploadFiles(e.target.files));
   $("#upload-btn").onclick = () => $("#file-input").click();
-  $("#delete-sel-btn").onclick = deleteSelected;
+  $("#delete-sel-btn").onclick = () => runBatch(deleteSelected);
   $("#move-sel-btn").onclick = () => openMoveDialog([...state.selected]);
   $("#clear-sel-btn").onclick = () => {
     state.selected.clear();
@@ -489,7 +572,7 @@ function init() {
     renderFiles();
   };
 
-  $("#move-here-btn").onclick = executeMove;
+  $("#move-here-btn").onclick = () => runBatch(executeMove);
   $("#move-cancel-btn").onclick = closeMoveDialog;
   $("#move-close-btn").onclick = closeMoveDialog;
   $("#move-dialog").addEventListener("cancel", closeMoveDialog);
