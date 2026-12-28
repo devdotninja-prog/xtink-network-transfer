@@ -1,6 +1,6 @@
 /** XTEINK reader LAN API — browser talks directly to the device. */
 export class DeviceAPI {
-  constructor(host = "e-paper.local") {
+  constructor(host) {
     this.setHost(host);
   }
 
@@ -10,7 +10,7 @@ export class DeviceAPI {
    * Returns: nothing.
    */
   setHost(host, sameReader = false) {
-    const h = (host || "e-paper.local").replace(/^https?:\/\//, "").replace(/\/$/, "");
+    const h = (host || "crosspoint.local").replace(/^https?:\/\//, "").replace(/\/$/, "");
     this.host = h;
     this.baseUrl = `http://${h}`;
     if (sameReader) return;
@@ -347,7 +347,11 @@ export function parseIpFromUrl() {
   return ip || null;
 }
 
-/** Try ?ip= → cache → mDNS hostname → resolve IP via device. */
+/**
+ * Try the URL, cached IP, CrossPoint, then BOFI in order.
+ * Params: api is the reader client to connect.
+ * Returns: the reader IP or its reachable hostname.
+ */
 export async function resolveHost(api) {
   const fromUrl = parseIpFromUrl();
   if (fromUrl) {
@@ -361,9 +365,10 @@ export async function resolveHost(api) {
     if (await api.ping(2000)) return cached.ip;
   }
 
-  const hostname = "e-paper.local";
-  api.setHost(hostname);
-  if (await api.ping(5000)) {
+  for (const hostname of ["crosspoint.local", "e-paper.local"]) {
+    if (hostname === cached?.ip || hostname === fromUrl) continue;
+    api.setHost(hostname);
+    if (!(await api.ping(5000))) continue;
     try {
       const info = await api.getDeviceInfo();
       if (info.ip && info.ip !== "0.0.0.0") {

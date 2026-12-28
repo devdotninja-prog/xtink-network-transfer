@@ -31,7 +31,7 @@ Point your reader’s QR code at your hosted copy:
 https://your-domain/xtink/index.html?ip=10.229.226.142
 ```
 
-The `ip` query param is optional; the app also tries cached IP and `e-paper.local`.
+Leave the address blank and select **Connect** to try the saved address, then `crosspoint.local`, then `e-paper.local`. A manual address or an `ip` link selects that reader directly.
 
 ## Supported uploads (device firmware)
 

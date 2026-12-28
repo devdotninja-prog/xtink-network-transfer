@@ -26,9 +26,10 @@ const status = { device: "X4", mode: "STA", ip: "192.0.2.1" };
 /**
  * Start the UI with simulated reader responses.
  * Params: reply handles reader requests. ip is the manual address, or empty for discovery.
+ * cachedIp is an optional saved address.
  * Returns: controls and the list of requests.
  */
-async function start(reply, ip = status.ip) {
+async function start(reply, ip = status.ip, cachedIp) {
   const controls = new Map();
   const get = (id) => {
     if (!controls.has(id)) controls.set(id, new Control());
@@ -36,14 +37,17 @@ async function start(reply, ip = status.ip) {
   };
   const calls = [];
   async function request(url, body) {
-    const path = new URL(url).pathname;
+    const { pathname: path, searchParams, hostname } = new URL(url);
     calls.push(path);
-    const data = await reply(path, body, new URL(url).searchParams);
+    const data = await reply(path, body, searchParams, hostname);
     if (typeof data === "string") return new Response(data);
     return Response.json(data ?? status, { status: data instanceof Error ? 404 : 200 });
   }
   globalThis.document = { body: new Control(), querySelector: get, createElement: () => new Control() };
-  globalThis.localStorage = { setItem() {}, getItem() {} };
+  globalThis.localStorage = {
+    setItem() {},
+    getItem() { return cachedIp && JSON.stringify({ ip: cachedIp, ts: Date.now() }); },
+  };
   globalThis.fetch = request;
   globalThis.XMLHttpRequest = class {
     upload = {};
@@ -165,14 +169,37 @@ test("a failed destination lookup cannot enable Move here", async () => {
   assert.equal(get("#move-here-btn").disabled, true);
 });
 
+test("discovery tries the saved IP before CrossPoint and uses the reported IP for files", async () => {
+  const hosts = [];
+  await start((path, body, params, host) => {
+    hosts.push(host);
+    if (host === "192.0.2.9") throw new Error("Offline");
+    return path === "/api/files" ? [] : status;
+  }, "", "192.0.2.9");
+  assert.deepEqual(hosts, ["192.0.2.9", "crosspoint.local", status.ip]);
+});
+
+test("a manual IP takes priority over a cached reader", async () => {
+  const hosts = [];
+  await start((path, body, params, host) => {
+    hosts.push(host);
+    return path === "/api/files" ? [] : status;
+  }, status.ip, "192.0.2.9");
+  assert.deepEqual(hosts, [status.ip, status.ip]);
+});
+
 test("automatic discovery reuses the legacy status and reader address", async () => {
-  const { calls, get } = await start(path => {
+  const hosts = [];
+  const { calls, get } = await start((path, body, params, host) => {
+    hosts.push(host);
+    if (host === "crosspoint.local") throw new Error("Offline");
     if (path === "/api/status") return new Error();
     if (path === "/status") return { isOk: true };
     if (path === "/Read_staNameIp") return "Reader 192.0.2.1";
     if (path === "/list") return [];
   }, "");
-  assert.deepEqual(calls, ["/api/status", "/status", "/Read_staNameIp", "/list"]);
+  assert.deepEqual(hosts, ["crosspoint.local", "e-paper.local", "e-paper.local", "e-paper.local", status.ip]);
+  assert.deepEqual(calls, ["/api/status", "/api/status", "/status", "/Read_staNameIp", "/list"]);
   assert.equal(get("#conn-label").textContent, "Reader · 192.0.2.1");
 });
 

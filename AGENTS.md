@@ -54,11 +54,11 @@ XTEINK reader (embedded HTTP server on LAN)
 - **Never proxy device traffic** through your static host. Files and metadata stay on the LAN.
 - **`device-api.js`** owns all device HTTP calls and pure path/IP helpers. No DOM access.
 - **`app.js`** owns UI state and DOM. Calls `DeviceAPI` methods only.
-- **Connection order:** `?ip=` query → `localStorage` cache → `e-paper.local` mDNS → `/Read_staNameIp` or `/api/status` to cache real IP.
+- **Connection order:** `?ip=` query → `localStorage` cache → `crosspoint.local` → `e-paper.local` mDNS → `/Read_staNameIp` or `/api/status` to cache real IP.
 
 ## Device API contract
 
-Base URL: `http://{host}/` where `{host}` is an IP or `e-paper.local`.
+Base URL: `http://{host}/` where `{host}` is an IP, `crosspoint.local`, or `e-paper.local`.
 
 | Method | Path | Body | Purpose |
 |--------|------|------|---------|
