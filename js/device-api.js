@@ -4,11 +4,18 @@ export class DeviceAPI {
     this.setHost(host);
   }
 
-  setHost(host) {
+  /**
+   * Set the reader address.
+   * Params: host is the reader address. sameReader preserves status for an IP alias.
+   * Returns: nothing.
+   */
+  setHost(host, sameReader = false) {
     const h = (host || "e-paper.local").replace(/^https?:\/\//, "").replace(/\/$/, "");
     this.host = h;
     this.baseUrl = `http://${h}`;
+    if (sameReader) return;
     this.apiGeneration = null;
+    this.status = null;
   }
 
   async ping(timeoutMs = 5000) {
@@ -18,6 +25,7 @@ export class DeviceAPI {
       for (const path of STATUS_PATHS) {
         const res = await fetch(`${this.baseUrl}${path}`, { signal: ctrl.signal });
         if (res.ok) {
+          this.status = normalizeStatus(await res.json());
           this.apiGeneration = path === "/api/status" ? "current" : "legacy";
           return true;
         }
@@ -35,26 +43,21 @@ export class DeviceAPI {
     return normalizeStatus(await this._readStatus());
   }
 
+  /**
+   * Read device details from the connection status or the legacy endpoint.
+   * Params: none.
+   * Returns: device name and IP address.
+   */
   async getDeviceInfo() {
-    if (this.apiGeneration !== "legacy") {
-      try {
-        const data = await this._json("GET", "/api/status");
-        this.apiGeneration = "current";
-        const status = normalizeStatus(data);
-        if (status.deviceName || status.ip) {
-          return {
-            deviceName: status.deviceName || "XT-EPD",
-            ip: status.ip || "0.0.0.0",
-          };
-        }
-      } catch (err) {
-        if (!isHttpStatus(err, 404)) throw err;
-        this.apiGeneration = "legacy";
-      }
+    const current = this.status ?? await this.getStatus();
+    if (current.deviceName || current.ip) {
+      return { deviceName: current.deviceName || "XT-EPD", ip: current.ip || "0.0.0.0" };
     }
     const text = await this._text("GET", "/Read_staNameIp");
     const [deviceName, ip] = String(text).trim().split(/\s+/);
-    return { deviceName: deviceName || "XT-EPD", ip: ip || "0.0.0.0" };
+    const info = { deviceName: deviceName || "XT-EPD", ip: ip || "0.0.0.0" };
+    this.status = { ...current, ...info };
+    return info;
   }
 
   /** Current firmware serves /api/status. Older firmware still serves /status. */
@@ -365,7 +368,7 @@ export async function resolveHost(api) {
       const info = await api.getDeviceInfo();
       if (info.ip && info.ip !== "0.0.0.0") {
         writeIpCache(info.ip, info.deviceName);
-        api.setHost(info.ip);
+        api.setHost(info.ip, true);
         return info.ip;
       }
     } catch {

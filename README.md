@@ -44,3 +44,15 @@ The `ip` query param is optional; the app also tries cached IP and `e-paper.loca
 - Must be on the same network as the device (or its hotspot).
 - WeChat in-app browser may block LAN access — open in Safari/Chrome.
 - No build step, no npm. Host anywhere as static files.
+
+## Transfer behavior
+
+- Each connection opens the reader's root folder.
+- You can browse during an upload. All files go to the folder where the upload started.
+- Connect is disabled during uploads, moves, and batch deletes.
+- Current firmware supports moving and renaming files only. Older firmware also supports folders.
+- If a batch move fails for some files, the app shows the failure count and first error. Failed files stay selected in the source folder.
+
+## Local checks
+
+Run `node --test` with Node.js 22.13 or later. The tests simulate both firmware versions and require no reader or installed packages.
