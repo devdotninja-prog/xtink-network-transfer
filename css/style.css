@@ -206,7 +206,8 @@ button.danger {
 
 .status-grid {
   display: grid;
-  grid-template-columns: 2fr 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  overflow-wrap: anywhere;
   gap: 1rem;
 }
 

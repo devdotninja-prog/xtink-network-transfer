@@ -25,7 +25,7 @@ const status = { device: "X4", mode: "STA", ip: "192.0.2.1" };
 
 /**
  * Start the UI with simulated reader responses.
- * Params: reply handles reader requests. ip is the manual address, or empty for discovery.
+ * Params: reply handles reader requests. ip is the manual address, empty for discovery, or null to keep the default.
  * cachedIp is an optional saved address.
  * Returns: controls and the list of requests.
  */
@@ -44,8 +44,9 @@ async function start(reply, ip = status.ip, cachedIp) {
     return Response.json(data ?? status, { status: data instanceof Error ? 404 : 200 });
   }
   globalThis.document = { body: new Control(), querySelector: get, createElement: () => new Control() };
+  let saved;
   globalThis.localStorage = {
-    setItem() {},
+    setItem(key, value) { saved = JSON.parse(value); },
     getItem() { return cachedIp && JSON.stringify({ ip: cachedIp, ts: Date.now() }); },
   };
   globalThis.fetch = request;
@@ -60,10 +61,10 @@ async function start(reply, ip = status.ip, cachedIp) {
     }
   };
   await import(`../js/app.js?test=${crypto.randomUUID()}`);
-  get("#ip-input").value = ip;
+  if (ip !== null) get("#ip-input").value = ip;
   await get("#connect-btn").onclick();
   assert.equal(document.body.dataset.connected, "yes");
-  return { get, calls };
+  return { get, calls, saved };
 }
 
 test("connect reads current firmware status once", async () => {
@@ -169,6 +170,27 @@ test("a failed destination lookup cannot enable Move here", async () => {
   assert.equal(get("#move-here-btn").disabled, true);
 });
 
+test("the prefilled reader address is tried before a saved address", async () => {
+  const hosts = [];
+  const { get, saved } = await start((path, body, params, host) => {
+    hosts.push(host);
+    return path === "/api/files" ? [] : status;
+  }, null, "192.0.2.9");
+  assert.equal(get("#ip-input").value, "crosspoint.local");
+  assert.equal(hosts[0], "crosspoint.local");
+  assert.equal(saved.ip, status.ip);
+});
+
+test("an unavailable default address falls back to the saved reader", async () => {
+  const hosts = [];
+  await start((path, body, params, host) => {
+    hosts.push(host);
+    if (host === "crosspoint.local") throw new Error("Offline");
+    return path === "/api/files" ? [] : status;
+  }, null, status.ip);
+  assert.deepEqual(hosts, ["crosspoint.local", status.ip, status.ip]);
+});
+
 test("discovery tries the saved IP before CrossPoint and uses the reported IP for files", async () => {
   const hosts = [];
   await start((path, body, params, host) => {
@@ -216,4 +238,31 @@ test("the reader cannot be switched during a batch upload", async () => {
   await upload;
   assert.equal(disabled, true);
   assert.equal(get("#connect-btn").disabled, false);
+});
+
+test("CrossPoint shows model and firmware without an empty storage meter", async () => {
+  const { get } = await start(path => path === "/api/files" ? [] :
+    { ...status, version: "2.1.0", serial: "test-reader" });
+  assert.equal(get("#storage-info").hidden, true);
+  assert.equal(get("#filesystem-info").hidden, true);
+  assert.equal(get("#reader-model").textContent, "X4");
+  assert.equal(get("#reader-version").textContent, "2.1.0");
+  assert.equal(get("#device-id").textContent, "test-reader");
+});
+
+test("readers with storage details still show free space and filesystem", async () => {
+  const { get } = await start(path => path === "/api/files" ? [] :
+    { ...status, totalBytes: "4096", usedBytes: "1024", type: "SD" });
+  assert.equal(get("#storage-info").hidden, false);
+  assert.equal(get("#storage-text").textContent, "3 KB free of 4 KB");
+  assert.equal(get("#storage-bar").style.width, "25%");
+  assert.equal(get("#fs-type").textContent, "SD");
+  assert.equal(get("#version-info").hidden, true);
+  assert.equal(get("#id-info").hidden, true);
+});
+
+test("a missing used byte count does not make the card look empty", async () => {
+  const { get } = await start(path => path === "/api/files" ? [] :
+    { ...status, totalBytes: 4096 });
+  assert.equal(get("#storage-info").hidden, true);
 });
